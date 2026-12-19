@@ -1,0 +1,11 @@
+/outputs/
+/wandb/
+.env
+__pycache__/
+.pytest_cache/
+.benchmark_deps/
+data/
+*.parquet
+*.log
+*.partial
+.DS_Store
