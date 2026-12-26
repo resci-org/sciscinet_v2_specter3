@@ -1,3 +1,8 @@
+# This Source Code Form is subject to the terms of the MIT
+# License. If a copy of the same was not distributed with this
+# file, You can obtain one at
+# https://github.com/resci-org/sciscinet_v2_specter3/blob/main/LICENSE
+
 """Serve SPECTER3 or embed SciSciNet-v2 into resumable Parquet shards."""
 
 import argparse

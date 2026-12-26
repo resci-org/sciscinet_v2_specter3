@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the MIT
+# License. If a copy of the same was not distributed with this
+# file, You can obtain one at
+# https://github.com/resci-org/sciscinet_v2_specter3/blob/main/LICENSE
+
 # Usage: ./sglang.sh base  or  ./sglang.sh large
 # Client: 8 concurrent POSTs to /v1/embeddings, 128 papers per POST.
 # {"input": [[...], [...]], "encoding_format": "base64", "model": "<checkpoint>"}

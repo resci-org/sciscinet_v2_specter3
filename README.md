@@ -1,122 +1,205 @@
-# SciSciNet-v2 SPECTER3
+# SPECTER3 embeddings for SciSciNet-v2
 
-Generate one embedding per eligible [SciSciNet-v2](https://northwestern-cssi.github.io/sciscinet/) title and abstract with [SPECTER3-base](https://huggingface.co/allenai/specter3-base) or [SPECTER3-large](https://huggingface.co/allenai/specter3-large).
+<p align="center">
+  <a href="https://huggingface.co/datasets/akhilpandey95/sciscinet_v2_specter3"><img src="https://huggingface.co/datasets/huggingface/brand-assets/resolve/main/hf-logo.svg" width="24" height="24" align="absmiddle" alt="SPECTER3-Large embeddings on Hugging Face"></a>
+  <a href="https://huggingface.co/datasets/akhilpandey95/sciscinet_v2_specter3">SPECTER3-Large on Hugging&nbsp;Face</a> &ensp;
+  <a href="https://console.cloud.google.com/storage/browser/sciscinet-neo/v2/embeddings">🌐&nbsp;SPECTER2&nbsp;embeddings</a>
+</p>
 
-* [sglang.sh](sglang.sh) starts the local SGLang embedding server with the benchmarked H100 settings.
-* [specter3.py](specter3.py) prepares documents and writes resumable Parquet shards.
-* [benchmark.py](benchmark.py) samples papers and measures Transformers and SGLang throughput.
-* [validate.py](validate.py) verifies committed shards against the source and checks benchmark neighbor agreement.
+<p align="center">
+  <a href="https://huggingface.co/datasets/Northwestern-CSSI/sciscinet-v2"><img src="https://huggingface.co/datasets/huggingface/brand-assets/resolve/main/hf-logo.svg" width="24" height="24" align="absmiddle" alt="SciSciNet-v2 on Hugging Face"></a>
+  <a href="https://huggingface.co/datasets/Northwestern-CSSI/sciscinet-v2">SciSciNet‑v2&nbsp;on&nbsp;Hugging&nbsp;Face</a> &ensp;
+  <a href="https://northwestern-cssi.github.io/sciscinet/">🌐&nbsp;SciSciNet‑v2&nbsp;website</a>
+</p>
 
-## Run Large on the H100
+This repository generates one [SPECTER3](https://arxiv.org/abs/2612.23488) embedding from the title and abstract of each eligible paper in [SciSciNet-v2](https://northwestern-cssi.github.io/sciscinet/). Each vector retains its `paperid`, so you can link measures of textual similarity to citation, authorship, and affiliation data.
 
-Use the pod's `mlx` environment from the repository root. The default input is `../sciscinet_papertitleabstract.parquet`. Local checkpoints belong in `/home/ubuntu/models/specter3-{base,large}`. Use `--source` and `--models` to override these paths. Both processes must use the same checkpoint and port.
+## Data
 
-The writer uses Python 3.12, NumPy, PyArrow with FP16 support, orjson, tokenizers and httpx. Serving requires the tested SGLang build with FA3 and CUDA 13. The optional monitoring packages are wandb and nvidia-ml-py. The reference benchmark also needs PyTorch, Transformers and Sentence Transformers.
+Of the 122,351,775 rows in `sciscinet_papertitleabstract.parquet`, **122,218,225 were eligible for embedding**. We reconstructed abstracts from the word positions in `abstract_inverted_index` and kept papers in all languages. We excluded 133,550 rows with missing paper IDs, blank titles, or unusable abstracts.
 
-Start the model in one terminal.
+SPECTER3-Base and Large produced identical token counts for every eligible paper. The median input length was 229 tokens, and 261,841 papers (0.214%) exceeded the 4,096-token limit.
 
-```bash
-conda activate mlx
-./sglang.sh large
-```
+![Distribution of title and abstract lengths across SciSciNet-v2. The inset shows the number of papers above each token count before truncation.](media/corpus.png)
 
-The equivalent Python command, `python specter3.py serve --model large`, invokes the same script. For a custom checkpoint directory, set `MODELS_DIR` for the shell launcher and pass the same directory to the writer with `--models`.
+## Embeddings
 
-Once the server is healthy, run the writer in another terminal. Omit `--wandb` to disable tracking. Replace `large` with `base` in both commands for Base.
+We used SPECTER3-Large to embed all 122,218,225 eligible papers, treating each title and abstract as a single document. The table shows the size of the raw FP16 vectors before compression, excluding IDs, metadata, and temporary files.
 
-```bash
-conda activate mlx
-# If the monitoring dependencies or login are missing
-python -m pip install wandb nvidia-ml-py
-wandb login
+| Checkpoint | Dimensions | Bytes per vector | Full corpus |
+|---|---:|---:|---:|
+| [SPECTER3-Large](https://huggingface.co/allenai/specter3-large) | 2,560 | 5,120 | 583 GiB |
 
-python specter3.py embed --model large --wandb
-```
+[`specter3.py`](specter3.py) formats each paper as `Title: <title>\n\nAbstract: <abstract>`. The tokenizer truncates long documents to 4,096 tokens while preserving the final token used for pooling. The client sends token IDs to a local SGLang server, L2-normalizes each returned vector in FP32, and stores it in FP16.
 
-For a one-group pilot, add `--max-groups 1`. Check it with `python validate.py --model large --partial`. Run the same embed command without the limit to finish the remaining groups. The limit counts new groups per invocation.
+For the original SciSciNet-v2 SPECTER2 embeddings, see the [download instructions](https://northwestern-cssi.github.io/sciscinet/#faq) for `gs://sciscinet-neo/v2/embeddings/`.
 
-## Monitor the run
+## Benchmarks
 
-With `--wandb`, the writer prints the W&B run URL. Open **artemis → sciscinet-v2-specter3-large** in your authenticated workspace. Set `WANDB_ENTITY` if the project belongs to a team other than your default. The manifest stores the W&B run ID. Keep the same entity and output directory when resuming. Metrics use W&B's automatic step counter. Offline sessions cannot join an online history until synced.
+On a single NVIDIA H100 SXM, we measured throughput on a uniform sample of 100,000 eligible papers. Timing began with prepared token IDs and included HTTP requests, inference, normalization, and FP16 conversion. It excluded text reconstruction, tokenization, and Parquet I/O.
 
-| Panel | What to watch |
-|---|---|
-| `progress/processed_pct`, `progress/committed_pct` | Rows processed including skips, and the fraction safely checkpointed. The committed curve advances in steps. |
-| `progress/committed_groups`, `progress/eta_hours` | Verified shards out of 467 and time left at the current session's average input rate. |
-| `progress/papers_embedded`, `progress/tokens` | Cumulative vectors and processed tokens after truncation. |
-| `throughput/papers_s`, `throughput/tokens_s` | Batch serving rates including HTTP, normalization and FP16 conversion. |
-| `throughput/source_rows_s` | Average source rows per second since restart, including preprocessing and completed shard writes. |
-| `gpu/estimated_mfu_pct` | Useful matrix FLOPs divided by serving time and the H100 SXM dense BF16 peak of 989 TFLOP/s. |
-| `gpu/utilization_pct`, `gpu/vram_gib`, `gpu/power_w`, `gpu/temperature_c` | Device 0 samples at batch boundaries when NVML is available. VRAM here is a snapshot. |
-| `input/mean_tokens`, `quality/truncated_papers`, `quality/skipped_rows` | Mean capped length per batch and cumulative truncation and skip counts. |
+| Model | Papers/s | Estimated model FLOPs utilization (MFU) | Peak GPU memory |
+|---|---:|---:|---:|
+| Base | 1,727.9 | 47.13% | 4.66 GiB |
+| Large | 285.2 | 61.08% | 17.54 GiB |
 
-The writer logs every 4,096 source rows or at the end of a group. Shard progress updates after the manifest is committed. On restart, processed counts can roll back to the last commit. ETA covers the full source even for a limited pilot. Only aggregate metrics and run configuration are explicitly logged. Console capture, code saving and Git tracking are disabled. Paper IDs, text, vectors, skip records and Parquet files stay local.
+The sample median was 228 tokens, one below the corpus median. A separate replay of 8,192 papers matched the full corpus length distribution after truncation. Large processed 284.8 papers/s in that run, which projects to **about 119 hours of serving time** for all eligible papers. End-to-end processing takes longer.
 
-## Output and recovery
+**Numerical agreement.** For Large, 12 of 100,000 embeddings had cosine similarity below 0.995 against the packed Transformers reference. Those rows contained two repeated publisher placeholders. When we checked the 32 lowest-agreement rows against an FP32 reference, the minimum cosine similarity for SGLang was 0.998031. These checks measure numerical agreement. Evaluating whether the embeddings retrieve relevant papers requires a separate experiment.
 
-```text
-outputs/
-└── specter3-large/
-    ├── part-00000.parquet
-    ├── ...
-    ├── part-00466.parquet
-    ├── manifest.json
-    └── skipped.jsonl
-```
+<details>
+<summary>Sample distribution and H100 configuration</summary>
 
-Each input row group produces a shard, including an empty shard if all its rows were skipped. Base writes under `outputs/specter3-base/`. Git ignores all outputs. Allow at least 583 GiB for the raw Large vectors before compression, plus headroom for metadata, logs and temporary files.
+In the sample, 207 papers (0.207%) exceeded 4,096 tokens.
 
-* `row_index` is the zero-based global source position. `paperid` is the original string. `embedding` is a fixed-size list of 1,024 Base or 2,560 Large FP16 values.
-* Input text follows `Title: <title>\n\nAbstract: <abstract>`. The writer reconstructs word positions, keeps all languages, caps at 4,096 tokens with the attended terminal token intact, and normalizes vectors in FP32.
-* The skip log records source index, paper ID and reason for missing IDs, blank titles or unusable abstracts. Model, network and storage errors stop the run.
-* Each shard is read back and checked against source IDs, positions, skips, dimensions and norms. The writer renames the temporary shard, syncs the skip log and atomically replaces the manifest. A directory lock permits one writer per model.
-* Rerun the same command after interruption. Resume compares the source path, size, modification time and footer counts, verifies checkpoint and committed output hashes, discards any uncommitted skip-log tail and replays the unfinished group. Verifying existing shards requires reading their bytes. Use a fresh `--output` root for a different input or model revision.
+![Token counts for the 100,000 papers in the benchmark sample.](media/corpus_100k.png)
 
-After completion, independently verify all IDs, hashes, skip counts, dimensions and norms.
+We varied the number of tokens SGLang could process in a single prefill batch. Each trial used 4,096 papers, 1,024 request slots, and a static memory fraction of 0.90. Both models reached their highest median throughput at 65,536 tokens. Increasing the budget to 262,144 tokens raised peak memory for Large from 17.57 to 51.34 GiB and reduced throughput from 282.2 to 271.6 papers/s.
 
-```bash
-python validate.py --model large
-```
+![Throughput, estimated MFU, and peak GPU memory for Base and Large across six prefill budgets.](media/prefill.png)
 
-## Corpus token distribution
+For the 100,000-paper runs, [`sglang.sh`](sglang.sh) used BF16, FlashAttention-3, 65,536 prefill tokens, 512 request slots, a static memory fraction of 0.45, and an 8,192-token server context. The client sent eight concurrent requests of 128 papers each. The document limit remained 4,096 tokens.
 
-The CPU scan found 122,218,225 eligible rows out of 122,351,775. Base and Large produced identical token counts across those rows. The median was 229 tokens, and 261,841 papers (0.214%) exceeded the 4,096-token cap. The inset shows the long tail before truncation.
+</details>
 
-![Title and abstract token counts for SPECTER3-small, Base and Large across SciSciNet-v2, with an inset showing papers above each token count](media/corpus.png)
+<details>
+<summary>Reproduce the 100,000-paper benchmark</summary>
 
-### Phase 1 sample of 100,000 papers
-
-For Base and Large, the sample median was 228 tokens per paper, one token below the full-corpus median. In the sample, 207 papers (0.207%) exceeded 4,096 tokens.
-
-![SPECTER3 token distributions for titles and abstracts in the 100,000-paper SciSciNet-v2 benchmark sample](media/corpus_100k.png)
-
-## Benchmark
-
-The first two commands prepare the uniform 100k sample and the Transformers reference. Run the reference and neighbor check with the GPU free. Start the Large server before running the HTTP comparison. Outputs live in `outputs/benchmark/`.
+Use the [setup below](#usage) with PyTorch, Transformers, Sentence Transformers, `flash-attn-3`, and `nvidia-ml-py`. With the GPU free, draw the sample, generate the Transformers reference, and check nearest-neighbor agreement.
 
 ```bash
 python benchmark.py sample
 python benchmark.py reference --model large
 python validate.py --neighbors --model large
-# With the server running
+```
+
+Start the Large server in another terminal with `./sglang.sh large`. Once it is ready, replay the same sample through SGLang.
+
+```bash
 python benchmark.py http --model large --size 100000 --repeats 1
 ```
 
-The measured server settings are BF16, FA3, 65,536 prefill tokens, 512 running requests, a 0.45 static memory fraction and an 8,192-token server context. Change `PREFILL_TOKENS`, `MAX_REQUESTS`, `MEM_FRACTION` or `PORT` when launching to compare configurations. The client sends eight concurrent requests of 128 papers each to the loopback embeddings endpoint.
+[`benchmark.py`](benchmark.py) writes results to `outputs/benchmark/`. To compare server configurations, set `PREFILL_TOKENS`, `MAX_REQUESTS`, or `MEM_FRACTION` when launching the server.
 
-### Prefill budget on one H100
+</details>
 
-Both models reached their highest median throughput at 65,536 prefill tokens. The sweep used 4,096 papers per trial, 1,024 request slots and a static memory fraction of 0.90. For Large, increasing the budget to 262,144 raised peak VRAM from 17.57 to 51.34 GiB while throughput fell from 282.2 to 271.6 papers/s.
+## Usage
 
-![SPECTER3-base and Large throughput and estimated MFU across six prefill budgets, with peak VRAM for each configuration](media/prefill.png)
+The H100 setup used Python 3.12, CUDA 13, and SGLang with FlashAttention-3. The embedding writer requires NumPy, PyArrow with FP16 support, orjson, tokenizers, and httpx. In both terminals, start in the repository root and activate the same environment (`conda activate mlx` on the benchmark machine).
 
-### Sustained serving with 512 slots and a 0.45 static memory fraction
+1. **Prepare the inputs.** Download the [SciSciNet-v2](https://northwestern-cssi.github.io/sciscinet/) title and abstract file from `gs://sciscinet-neo/v2/sciscinet_papertitleabstract.parquet` to `../sciscinet_papertitleabstract.parquet`. Save the [Large checkpoint](https://huggingface.co/allenai/specter3-large) under `/home/ubuntu/models/specter3-large/`. For Base, use the [Base checkpoint](https://huggingface.co/allenai/specter3-base) and replace `large` with `base` throughout.
 
-| Previous 100k HTTP run | Papers/s | Estimated MFU | Peak VRAM |
-|---|---:|---:|---:|
-| Base | 1,727.9 | 47.13% | 4.66 GiB |
-| Large | 285.2 | 61.08% | 17.54 GiB |
+2. **Start the local server** in the first terminal. The default port is `30000`.
 
-These measurements used prepared token IDs. On an 8,192-paper replay matched to the full capped length distribution, Large reached 284.8 papers/s and 61.33% estimated MFU. This projects to about 119 hours of serving before production I/O and preprocessing overhead.
+   ```bash
+   ./sglang.sh large
+   ```
 
-The original Large comparison found 12 of 100k rows below 0.995 cosine against packed Transformers. These were two repeated publisher placeholders. In an independent audit of the 32 lowest-agreement rows, SGLang's minimum cosine against FP32 was 0.998031. The production validator checks file integrity and numerical properties. Scientific retrieval quality requires separate evaluation.
+3. **Run a pilot** in the second terminal once the server is ready. This processes one new Parquet row group and checks the completed output against the source.
+
+   ```bash
+   python specter3.py embed --model large --max-groups 1
+   python validate.py --model large --partial
+   ```
+
+4. **Process the remaining groups** and verify the full run. [`validate.py`](validate.py) checks paper IDs, row positions, skip records, file hashes, vector dimensions, and norms.
+
+   ```bash
+   python specter3.py embed --model large
+   python validate.py --model large
+   ```
+
+**Custom paths.** Set `MODELS_DIR` for the launcher and pass the same parent directory to the writer with `--models`. Use `--source` and `--output` consistently for embedding and validation. Set `PORT` in both terminals to change the port.
+
+**Monitoring.** To track a run in Weights & Biases, install `wandb` and `nvidia-ml-py`, run `wandb login`, and add `--wandb` to the embedding command. The writer prints the run URL under the `artemis` project. Watch `progress/committed_pct` for progress saved to disk and `throughput/source_rows_s` for end-to-end throughput. The writer logs aggregate metrics and configuration. Paper IDs, text, and vectors stay local.
+
+**Recovery.** After an interruption, rerun the embedding command with the same input, checkpoint, and output directory. The writer verifies the committed shards and restarts the first unfinished group. Verification reads the existing shards and can take time. Keep the same W&B entity to resume tracking. Use a fresh `--output` directory if the input or checkpoint changes.
+
+## Outputs
+
+The writer creates one Parquet shard per source row group, even if it skips every row in that group. A full run produces 467 shards under `outputs/specter3-large/` or `outputs/specter3-base/`.
+
+| Column | Type | Description |
+|---|---|---|
+| `row_index` | int64 | Zero-based position in the source file. Skipped rows leave gaps. |
+| `paperid` | string | Original SciSciNet-v2 paper ID |
+| `embedding` | Fixed-size list of FP16 values | 1,024 values for Base or 2,560 for Large |
+
+`manifest.json` records the run settings and verified shards. `skipped.jsonl` records the source position, paper ID, and reason for each skipped row. Inference, network, and storage errors stop the run.
+
+Use Polars to read the first 1,024 papers across the Large shards. The lazy scan selects only the two columns needed for the example. Each row of the NumPy array `embeddings` corresponds to the same position in `paper_ids`.
+
+```python
+import polars as pl
+
+papers = (
+    pl.scan_parquet("outputs/specter3-large/part-*.parquet")
+    .select("paperid", "embedding")
+    .head(1024)
+    .collect()
+)
+
+paper_ids = papers["paperid"].to_list()
+embeddings = papers["embedding"].to_numpy()
+print(embeddings.shape)  # (1024, 2560)
+```
+
+## Citation
+
+If you use these embeddings in your research, please cite the SciSciNet-v2 dataset, the original SciSciNet paper, and SPECTER3.
+
+**[SciSciNet-v2](https://doi.org/10.57967/hf/5692)**
+
+```bibtex
+@misc{akella2025sciscinetv2,
+  author = {Akella, Akhil Pandey and Lin, Zihang and Qian, Yifan and Wang, Dashun},
+  title  = {{SciSciNet-v2} - a refreshed update to {SciSciNet} a large-scale,
+            integrated dataset designed to support research in the science of science domain},
+  year   = {2025},
+  doi    = {10.57967/hf/5692},
+  url    = {https://northwestern-cssi.github.io/sciscinet/}
+}
+```
+
+**[SciSciNet](https://doi.org/10.1038/s41597-023-02198-9)**
+
+```bibtex
+@article{lin2023sciscinet,
+  author  = {Lin, Zihang and Yin, Yian and Liu, Lu and Wang, Dashun},
+  title   = {{SciSciNet}: A large-scale open data lake for the science of science research},
+  journal = {Scientific Data},
+  year    = {2023},
+  volume  = {10},
+  number  = {1},
+  pages   = {315},
+  doi     = {10.1038/s41597-023-02198-9}
+}
+```
+
+**[SPECTER3](https://arxiv.org/abs/2612.23488)**
+
+```bibtex
+@misc{atmakuri2026specter3,
+  author        = {Atmakuri, Shriya and Haddad, Dany and Kishore, Varsha and
+                   Tiktinsky, Aryeh and Downey, Doug and Feldman, Sergey and Singh, Amanpreet},
+  title         = {{SPECTER3}: Embeddings for Scientific Search and Patent Retrieval},
+  year          = {2026},
+  eprint        = {2612.23488},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2612.23488}
+}
+```
+
+## Acknowledgement
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/lambda-logo-light.svg">
+  <img src="assets/lambda-logo-dark.svg" alt="Lambda" width="160">
+</picture>
+
+The computing resources for experiments involved in the study were supported entirely by Lambda’s Research Grant Program.
+
+## License
+
+The code and documentation in this repository are available under the [MIT License](LICENSE). The SciSciNet-v2 dataset and SPECTER3 checkpoints have their own terms of use. Lambda retains ownership of its [logos and trademarks](assets/README.md).
